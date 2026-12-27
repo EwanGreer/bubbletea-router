@@ -44,6 +44,10 @@ func goTo(path string) do {
 	return func(m tea.Model) (tea.Model, tea.Cmd) { return Navigate(m, path) }
 }
 
+func replaceWith(path string) do {
+	return func(m tea.Model) (tea.Model, tea.Cmd) { return Replace(m, path) }
+}
+
 func run(cmd tea.Cmd) do {
 	return func(m tea.Model) (tea.Model, tea.Cmd) { return m, cmd }
 }
@@ -63,6 +67,9 @@ func newSite(beforeInit ...tea.Msg) *Router {
 	r := NewRouter()
 	for _, pattern := range []string{"/", "/issues/{id}", "/issues/new"} {
 		r.Handle(pattern, func(req *http.Request) tea.Model {
+			if req.PathValue("id") == "none" {
+				return nil
+			}
 			return &page{req: req, init: text("load " + req.URL.Path)}
 		})
 	}
@@ -142,11 +149,70 @@ func TestNavigateAndBack(t *testing.T) {
 	wantView(t, r, "/")
 }
 
-func TestPathWithoutARoute(t *testing.T) {
-	for _, path := range []string{"/isues/5", "/issues//5", "/issues/%zz", "issues/5", ""} {
+func TestReplace(t *testing.T) {
+	r := newSite()
+	home := r.Current().(*page)
+	form := navigate(r, "/issues/new")
+
+	_, cmd := r.Update(replaceWith("/issues/5").and(text("created")))
+	execute(r, cmd)
+	issue := r.Current().(*page)
+	wantMessages(t, issue, "created", "load /issues/5")
+	if form.req.Context().Err() == nil {
+		t.Error("the request continued after its screen closed")
+	}
+
+	r.Update(replaceWith("/issues/5"))
+	if r.Current() == tea.Model(issue) {
+		t.Error("Replace did not open the path that was already visible")
+	}
+
+	r.Update(do(Back))
+	if r.Current() != tea.Model(home) {
+		t.Error("Back showed a screen that Replace closed")
+	}
+
+	r.Update(replaceWith("/issues/1"))
+	r.Update(do(Back))
+	wantView(t, r, "/issues/1")
+}
+
+func TestReplaceAModal(t *testing.T) {
+	r := newSite()
+	home := r.Current()
+	r.Handle("/modal/{step}", func(req *http.Request) tea.Model {
+		if r.Current() != home {
+			t.Errorf("%s got the page %s, want the first screen", req.URL, r.Path())
+		}
+		return &page{req: req}
+	})
+	r.Navigate("/modal/1")
+	r.Replace("/modal/2")
+	wantView(t, r, "/modal/2")
+}
+
+func TestPatternAndDepth(t *testing.T) {
+	r := newSite()
+	for i, step := range []struct{ path, pattern string }{
+		{"/", "/"},
+		{"/issues/5?tab=files", "/issues/{id}"},
+		{"/issues/new", "/issues/new"},
+	} {
+		r.Navigate(step.path)
+		if r.Pattern() != step.pattern || r.Depth() != i+1 {
+			t.Errorf("%s has the pattern %q and the depth %d, want %q and %d", step.path, r.Pattern(), r.Depth(), step.pattern, i+1)
+		}
+	}
+}
+
+func TestPathWithoutAScreen(t *testing.T) {
+	for _, path := range []string{"/isues/5", "/issues//5", "/issues/%zz", "issues/5", "", "/issues/none"} {
 		r := newSite()
 		r.Update(goTo(path))
 		wantView(t, r, "404")
+		if got := r.Pattern(); got != "" {
+			t.Errorf("the 404 screen of %q has the pattern %q", path, got)
+		}
 
 		r.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 		if _, ok := r.Current().(*page); !ok {

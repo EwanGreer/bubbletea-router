@@ -26,12 +26,13 @@ func (route) ServeHTTP(http.ResponseWriter, *http.Request) {}
 // navigates with the model that it returns.
 type navigation struct {
 	tea.Model
-	path string
-	back bool
+	path    string
+	back    bool
+	replace bool
 }
 
 func (navigation) View() tea.View {
-	panic("bubbletearouter: return the result of Navigate or Back from the Update method of the screen, not of a component in it")
+	panic("bubbletearouter: return the result of Navigate, Replace or Back from the Update method of the screen, not of a component in it")
 }
 
 func NewRouter() *Router {
@@ -50,6 +51,10 @@ func Navigate(m tea.Model, path string) (tea.Model, tea.Cmd) {
 	return navigation{Model: m, path: path}, nil
 }
 
+func Replace(m tea.Model, path string) (tea.Model, tea.Cmd) {
+	return navigation{Model: m, path: path, replace: true}, nil
+}
+
 func Back(m tea.Model) (tea.Model, tea.Cmd) {
 	return navigation{Model: m, back: true}, nil
 }
@@ -58,6 +63,13 @@ func (r *Router) Navigate(path string) tea.Cmd {
 	if path == r.Path() {
 		return nil
 	}
+	return r.open(path)
+}
+
+func (r *Router) Replace(path string) tea.Cmd {
+	// The old screen closes first. Thus a modal that opens now gets the page below from Current, not the old modal.
+	r.visible().cancel()
+	r.history = r.history[:len(r.history)-1]
 	return r.open(path)
 }
 
@@ -82,6 +94,14 @@ func (r *Router) Back() tea.Cmd {
 
 func (r *Router) Path() string {
 	return r.visible().path
+}
+
+func (r *Router) Pattern() string {
+	return r.visible().pattern
+}
+
+func (r *Router) Depth() int {
+	return len(r.history)
 }
 
 func (r *Router) Current() tea.Model {
@@ -136,6 +156,10 @@ func (r *Router) update(s *screen, msg tea.Msg) tea.Cmd {
 		// The screen is closed. Thus the screen that the user sees now gets the result of its last command.
 		return tea.Batch(r.visible().address(cmd), resume)
 	}
+	if next.replace {
+		open := r.Replace(next.path)
+		return tea.Batch(r.visible().address(cmd), open)
+	}
 	return tea.Batch(s.address(cmd), r.Navigate(next.path))
 }
 
@@ -160,7 +184,10 @@ func (r *Router) open(path string) tea.Cmd {
 		if open, ok := handler.(route); ok {
 			// Only ServeHTTP gives req its path values.
 			r.mux.ServeHTTP(nil, req)
-			s.model = open(req)
+			if model := open(req); model != nil {
+				// The caller of Handle did not write the "{$}".
+				s.model, s.pattern = model, strings.TrimSuffix(req.Pattern, "{$}")
+			}
 		}
 	}
 	r.history = append(r.history, s)
@@ -174,6 +201,7 @@ func (r *Router) open(path string) tea.Cmd {
 
 type screen struct {
 	path    string
+	pattern string
 	model   tea.Model
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -235,5 +263,5 @@ func (n notFound) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (n notFound) View() tea.View {
-	return tea.NewView(fmt.Sprintf("404: no route matches %q\n\nPress ctrl+c to quit, or a different key to go back.", string(n)))
+	return tea.NewView(fmt.Sprintf("404: no screen has the path %q\n\nPress ctrl+c to quit, or a different key to go back.", string(n)))
 }

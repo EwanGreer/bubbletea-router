@@ -61,7 +61,7 @@ func (a app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.(type) {
-	case tea.KeyMsg, tea.MouseMsg, tea.PasteMsg:
+	case tea.KeyMsg, tea.MouseMsg, tea.PasteMsg, tea.ClipboardMsg:
 		_, cmd := a.tabs[a.active].Update(msg)
 		return a, cmd
 	}

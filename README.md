@@ -31,9 +31,10 @@ The router changes the screen immediately. Thus the next key always goes to the 
 | Routes | `r.Handle(pattern, open)`, with the [patterns of `net/http`](https://pkg.go.dev/net/http#hdr-Patterns-ServeMux) |
 | First page | `/` |
 | Link | `router.Navigate(m, "/issues/5?tab=files")` |
+| Redirect | `router.Replace(m, "/issues/5")` |
 | Back button | `router.Back(m)` |
 | Address bar | `r.Path()` |
-| 404 page | The router shows it for a path that has no route. |
+| 404 page | The router shows it for a path that has no route, and for a route that returns `nil`. |
 | A page that you leave stops its requests | `req.Context()` ends when the screen closes. |
 | A page that you go back to is as you left it | The hidden screens keep their state, and they wait. A screen that becomes visible again gets a `tea.ResumeMsg`, thus it can load its data again. |
 
@@ -43,13 +44,27 @@ There is one difference from `net/http`: a pattern that ends in `/` matches only
 
 Escape each value that you put in a path, as in the example: use `url.PathEscape`, or `url.QueryEscape` after the `?`. The characters `/`, `?`, `#` and `%` have a special function in a path. Thus, without the escape, the label `C#` opens the label `C`.
 
+`Replace` closes the visible screen and opens the path in its position. Thus "back" does not show a login screen or a completed form again. `Replace` also opens a path that is already visible. Thus a route can show a login screen first:
+
+```go
+r.Handle("/settings", func(req *http.Request) tea.Model {
+	if !user.signedIn {
+		return login{next: req.URL.String()}
+	}
+	return settings{}
+})
+```
+
+After the login, that screen returns `router.Replace(m, m.next)`.
+
 ## Rules
 
 - The result of a command goes only to the screen that returned the command. If the screen is closed, the router discards the result.
 - If the screen is hidden, the result waits until the screen is visible again. Thus the timers of a hidden screen stop, and a late result cannot move the user to a different screen. If a job with many steps must continue, put all its steps in one `tea.Sequence`.
+- Bubble Tea itself sends some results, for example the result of `tea.Exec` and `tea.ClipboardMsg`. The router cannot know which screen started them. Thus they go to the visible screen, and the root model gets them without `router.Result`.
 - Use `req.Context()` only to load data. If a save uses it, the save stops when the user closes the screen.
 - Only the `Update` method of a screen can navigate. A command, `OnMouse` or a component in the screen must send a message to the screen.
-- To navigate and also start a command, replace the second value: `next, _ := router.Back(m)`, and then `return next, m.delete()`. After `Back`, the result goes to the screen that is visible then.
+- To navigate and also start a command, replace the second value: `next, _ := router.Back(m)`, and then `return next, m.delete()`. After `Back` or `Replace`, the result goes to the screen that is visible then.
 - All other messages, for example keys, go to the visible screen. The router itself uses no keys.
 - Each screen knows the window size, also when it opens after the start of the program.
 
@@ -95,6 +110,8 @@ case router.Result:
 
 If the root model needs data from the visible screen, for example whether a text input has the focus, it can ask `a.router.Current()`.
 
+Two more values help with hints and with keys that are different for each route. If `a.router.Depth()` is more than 1, "back" is possible. `a.router.Pattern()` is the pattern of the visible screen, for example `/issues/{number}`, and it is empty on the 404 page.
+
 To start at a different path, for example one from the command line, return `tea.Batch(a.router.Init(), a.router.Navigate(path))` from `Init`. Then "back" goes to `/`.
 
-For tabs, use one router for each tab, and each tab has its own history. Send keys, mouse and paste messages to the router of the active tab, and all other messages to all the routers.
+For tabs, use one router for each tab, and each tab has its own history. Send keys, mouse, paste and clipboard messages, and the results of `tea.Exec`, only to the router of the active tab. Send all other messages to all the routers.
