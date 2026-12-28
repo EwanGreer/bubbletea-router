@@ -63,7 +63,8 @@ After the login, that screen returns `router.Replace(m, m.next)`.
 - If the screen is hidden, the result waits until the screen is visible again. Thus the timers of a hidden screen stop, and a late result cannot move the user to a different screen. If a job with many steps must continue, put all its steps in one `tea.Sequence`.
 - Bubble Tea itself sends some results, for example the result of `tea.Exec` and `tea.ClipboardMsg`. The router cannot know which screen started them. Thus they go to the visible screen, and the root model gets them without `router.Result`.
 - Use `req.Context()` only to load data. If a save uses it, the save stops when the user closes the screen.
-- Only the `Update` method of a screen can navigate. A command, `OnMouse` or a component in the screen must send a message to the screen.
+- Only an `Update` method can navigate. A command or `OnMouse` must send a message to the screen.
+- The functions `router.Navigate`, `router.Replace` and `router.Back` are only for the screen itself. A component in it, for example a menu or a page in a shared frame, uses the methods of the router: `return c, c.router.Navigate(path)`. The router moves at the end of the `Update` of the screen. Until then, `c.router.Path()` gives the old path.
 - To navigate and also start a command, replace the second value: `next, _ := router.Back(m)`, and then `return next, m.delete()`. After `Back` or `Replace`, the result goes to the screen that is visible then.
 - All other messages, for example keys, go to the visible screen. The router itself uses no keys.
 - Each screen knows the window size, also when it opens after the start of the program.
@@ -110,8 +111,10 @@ case router.Result:
 
 If the root model needs data from the visible screen, for example whether a text input has the focus, it can ask `a.router.Current()`.
 
+A route function can also call `r.Current()`, for example to draw a modal on top of the page. If there is no page below the new screen, `r.Current()` is `nil` and `r.Path()` is empty.
+
 Two more values help with hints and with keys that are different for each route. If `a.router.Depth()` is more than 1, "back" is possible. `a.router.Pattern()` is the pattern of the visible screen, for example `/issues/{number}`, and it is empty on the 404 page.
 
 To start at a different path, for example one from the command line, return `tea.Batch(a.router.Init(), a.router.Navigate(path))` from `Init`. Then "back" goes to `/`.
 
-For tabs, use one router for each tab, and each tab has its own history. Send keys, mouse, paste and clipboard messages, and the results of `tea.Exec`, only to the router of the active tab. Send all other messages to all the routers.
+For tabs, use one router for each tab, and each tab has its own history. Send keys, mouse, paste and clipboard messages, and the results of `tea.Exec`, only to the router of the active tab. Send all other messages to all the routers. A screen can use only the router of its own tab. To open a path in a different tab, it must send a message to the root model.

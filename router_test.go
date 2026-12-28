@@ -191,6 +191,34 @@ func TestReplaceAModal(t *testing.T) {
 	wantView(t, r, "/modal/2")
 }
 
+func TestMethodOpensAModalOnTheNewPage(t *testing.T) {
+	r := newSite()
+	next := &page{}
+	r.Handle("/modal", func(req *http.Request) tea.Model {
+		if r.Current() != tea.Model(next) {
+			t.Error("the modal got the page as it was before the Update")
+		}
+		return &page{req: req}
+	})
+	r.Update(do(func(tea.Model) (tea.Model, tea.Cmd) { return next, r.Navigate("/modal") }))
+	wantView(t, r, "/modal")
+}
+
+func TestNoPageBelowTheNewScreen(t *testing.T) {
+	r := NewRouter()
+	for _, path := range []string{"/", "/home"} {
+		r.Handle(path, func(req *http.Request) tea.Model {
+			if r.Current() != nil || r.Path() != "" {
+				t.Errorf("%s got the page %q, want no page", req.URL, r.Path())
+			}
+			return &page{req: req}
+		})
+	}
+	r.Init()
+	r.Replace("/home")
+	wantView(t, r, "/home")
+}
+
 func TestPatternAndDepth(t *testing.T) {
 	r := newSite()
 	for i, step := range []struct{ path, pattern string }{
@@ -266,6 +294,18 @@ func TestResultForTwoRoutersArrivesOnce(t *testing.T) {
 	wantMessages(t, home, "loaded", tea.ResumeMsg{})
 }
 
+func TestRouterInARouter(t *testing.T) {
+	inner, outer := NewRouter(), newSite()
+	inner.Handle("/", func(req *http.Request) tea.Model { return &page{req: req, init: text("loaded")} })
+	outer.Handle("/admin", func(*http.Request) tea.Model { return inner })
+	execute(outer, outer.Navigate("/admin"))
+	wantMessages(t, inner.Current().(*page), "loaded")
+
+	_, cmd := outer.Update(do(func(m tea.Model) (tea.Model, tea.Cmd) { return m, outer.Navigate("/issues/1") }))
+	execute(outer, cmd)
+	wantMessages(t, outer.Current().(*page), "load /issues/1")
+}
+
 func TestOnlyTheVisibleScreenCanNavigate(t *testing.T) {
 	r := newSite()
 	navigate(r, "/issues/1")
@@ -276,8 +316,10 @@ func TestOnlyTheVisibleScreenCanNavigate(t *testing.T) {
 	r.Update(do(Back))
 	wantView(t, r, "/issues/new")
 
-	r.update(r.history[0], do(Back))
-	wantView(t, r, "/issues/new")
+	for _, back := range []do{Back, func(m tea.Model) (tea.Model, tea.Cmd) { return m, r.Back() }} {
+		r.update(r.history[0], back)
+		wantView(t, r, "/issues/new")
+	}
 }
 
 func TestSamePathOpensNoSecondScreen(t *testing.T) {
@@ -311,6 +353,29 @@ func TestCommandsOfEachNavigation(t *testing.T) {
 	wantMessages(t, home, tea.ResumeMsg{}, "last command of /", "deleted", "load /")
 }
 
+func TestMethodsInAScreen(t *testing.T) {
+	r := newSite()
+	home := r.Current().(*page)
+	move := func(method func() tea.Cmd) *page {
+		_, cmd := r.Update(do(func(m tea.Model) (tea.Model, tea.Cmd) {
+			last := text("last command of " + r.Path())
+			return m, tea.Batch(method(), last)
+		}))
+		execute(r, cmd)
+		return r.Current().(*page)
+	}
+
+	issue := move(func() tea.Cmd { return r.Navigate("/issues/1") })
+	wantMessages(t, issue, "load /issues/1")
+
+	next := move(func() tea.Cmd { return r.Replace("/issues/2") })
+	wantMessages(t, next, "last command of /issues/1", "load /issues/2")
+
+	navigate(r, "/issues/new")
+	move(func() tea.Cmd { return tea.Batch(r.Back(), r.Back()) })
+	wantMessages(t, home, tea.ResumeMsg{}, "last command of /", "last command of /issues/new", "load /")
+}
+
 func TestClosedScreenCannotQuit(t *testing.T) {
 	r := newSite()
 	navigate(r, "/issues/1")
@@ -327,7 +392,7 @@ func TestClosedScreenCannotQuit(t *testing.T) {
 	}
 }
 
-func TestComponentCannotNavigate(t *testing.T) {
+func TestFunctionInAComponentPanics(t *testing.T) {
 	defer func() {
 		if recover() == nil {
 			t.Error("the router ignored a navigation, and it gave no error")

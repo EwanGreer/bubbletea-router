@@ -15,6 +15,8 @@ type Router struct {
 	mux      *http.ServeMux
 	history  []*screen
 	terminal map[reflect.Type]tea.Msg
+	updating bool
+	moves    []navigation
 }
 
 type route func(*http.Request) tea.Model
@@ -32,7 +34,7 @@ type navigation struct {
 }
 
 func (navigation) View() tea.View {
-	panic("bubbletearouter: return the result of Navigate, Replace or Back from the Update method of the screen, not of a component in it")
+	panic("bubbletearouter: only the Update method of a screen can return the result of Navigate, Replace or Back, a component in it must use the methods of the Router")
 }
 
 func NewRouter() *Router {
@@ -60,13 +62,16 @@ func Back(m tea.Model) (tea.Model, tea.Cmd) {
 }
 
 func (r *Router) Navigate(path string) tea.Cmd {
-	if path == r.Path() {
+	if r.postpone(navigation{path: path}) || path == r.Path() {
 		return nil
 	}
 	return r.open(path)
 }
 
 func (r *Router) Replace(path string) tea.Cmd {
+	if r.postpone(navigation{path: path, replace: true}) {
+		return nil
+	}
 	// The old screen closes first. Thus a modal that opens now gets the page below from Current, not the old modal.
 	r.visible().cancel()
 	r.history = r.history[:len(r.history)-1]
@@ -74,7 +79,7 @@ func (r *Router) Replace(path string) tea.Cmd {
 }
 
 func (r *Router) Back() tea.Cmd {
-	if len(r.history) == 1 {
+	if r.postpone(navigation{back: true}) || len(r.history) == 1 {
 		return nil
 	}
 	r.visible().cancel()
@@ -90,6 +95,15 @@ func (r *Router) Back() tea.Cmd {
 		cmds = append(cmds, cmd)
 	}
 	return tea.Batch(cmds...)
+}
+
+// A component calls a method during the Update of its screen, but the router gets the new page only after that Update.
+// Without the wait, a route function gets the old page from Current.
+func (r *Router) postpone(next navigation) bool {
+	if r.updating {
+		r.moves = append(r.moves, next)
+	}
+	return r.updating
 }
 
 func (r *Router) Path() string {
@@ -140,27 +154,37 @@ func (r *Router) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (r *Router) update(s *screen, msg tea.Msg) tea.Cmd {
+	r.updating = true
 	model, cmd := s.model.Update(msg)
-	next, ok := model.(navigation)
-	if ok {
+	r.updating = false
+	moves := r.moves
+	r.moves = nil
+	if next, ok := model.(navigation); ok {
 		model = next.Model
+		moves = append(moves, next)
 	}
 	s.model = model
 
 	// All the screens get the window size, but only the visible screen can move the user.
-	if !ok || s != r.visible() {
+	if s != r.visible() {
 		return s.address(cmd)
 	}
-	if next.back {
-		resume := r.Back()
-		// The screen is closed. Thus the screen that the user sees now gets the result of its last command.
-		return tea.Batch(r.visible().address(cmd), resume)
+	var cmds []tea.Cmd
+	for _, next := range moves {
+		switch {
+		case next.back:
+			cmds = append(cmds, r.Back())
+		case next.replace:
+			cmds = append(cmds, r.Replace(next.path))
+		default:
+			cmds = append(cmds, r.Navigate(next.path))
+		}
 	}
-	if next.replace {
-		open := r.Replace(next.path)
-		return tea.Batch(r.visible().address(cmd), open)
+	// If the screen is closed, the screen that the user sees now gets the result of its last command.
+	if s.ctx.Err() != nil {
+		s = r.visible()
 	}
-	return tea.Batch(s.address(cmd), r.Navigate(next.path))
+	return tea.Batch(s.address(cmd), tea.Batch(cmds...))
 }
 
 func (r *Router) View() tea.View {
@@ -173,6 +197,10 @@ func (r *Router) View() tea.View {
 }
 
 func (r *Router) visible() *screen {
+	// A route function can ask for the page below, but the first screen has no page below it.
+	if len(r.history) == 0 {
+		return &screen{}
+	}
 	return r.history[len(r.history)-1]
 }
 
